@@ -1,16 +1,18 @@
-﻿namespace DhDnsSync;
+﻿using System.Collections.Generic;
+
+namespace DhDnsSync;
 
 public class DreamHostConfig
 {
-    public int UpdateIntervalMinutes { get; set; }
-    public string ApiKey { get; set; }
-    public List<DnsZone> Zones { get; set; }
+    public int UpdateIntervalMinutes { get; set; } = 60;
+    public string ApiKey { get; set; } = null!;
+    public List<DnsZone> Zones { get; set; } = [];
 }
 
 public class DnsZone
 {
-    public string Name { get; set; }
-    public List<DnsRecord> DnsRecords { get; set; }
+    public string Name { get; set; } = null!;
+    public List<DnsRecord> DnsRecords { get; set; } = [];
 
     public string Qualify(string name)
     {
@@ -25,12 +27,15 @@ public class DnsZone
 
 public enum RecordUpdateMode
 {
+    None,
     EnsureExists,
     PublicIp
 }
 
 public enum DnsRecordType
 {
+    None,
+    
     MX,
     TXT,
     CNAME,
@@ -42,6 +47,6 @@ public class DnsRecord
 {
     public RecordUpdateMode UpdateMode { get; set; }
     public DnsRecordType Type { get; set; }
-    public string Name { get; set; }
-    public string Value { get; set; }
+    public string Name { get; set; } = null!;
+    public string Value { get; set; } = null!;
 }

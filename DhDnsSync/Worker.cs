@@ -1,28 +1,44 @@
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net;
-using System.Text.Json;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using DhDnsSync.Abstractions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DhDnsSync;
 
 public class Worker : BackgroundService
 {
-    private static readonly HttpClient HttpClient = new()
-    {
-        BaseAddress = new Uri("https://api.dreamhost.com")
-    };
-    
     private readonly ILogger<Worker> _Logger;
     private readonly IOptions<DreamHostConfig> _Config;
+    private readonly IPublicIpAddressService _PublicIpAddressService;
+    private readonly IDreamHostApiClient _DreamHostApiClient;
 
-    public Worker(ILogger<Worker> logger, IOptions<DreamHostConfig> config)
+    public Worker(
+        ILogger<Worker> logger,
+        IOptions<DreamHostConfig> config,
+        IPublicIpAddressService publicIpAddressService,
+        IDreamHostApiClient dreamHostApiClient
+    )
     {
         _Logger = logger;
         _Config = config;
+        _PublicIpAddressService = publicIpAddressService;
+        _DreamHostApiClient = dreamHostApiClient;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!ValidateConfiguration(_Config.Value))
+        {
+            _Logger.LogError("Configuration is invalid. Aborting.");
+            return;
+        }
+        
         while (!stoppingToken.IsCancellationRequested)
         {
             _Logger.LogInformation("Worker running at: {time}", DateTimeOffset.Now);
@@ -31,28 +47,57 @@ public class Worker : BackgroundService
         }
     }
 
-    private async Task<string?> GetPublicIpAsync()
+    private bool ValidateConfiguration(DreamHostConfig config)
     {
-        var retrievalHosts = new[] { "https://icanhazip.com/", "https://ipinfo.io/ip" };
-        foreach (var host in retrievalHosts)
+        if (string.IsNullOrWhiteSpace(config.ApiKey))
         {
-            try
+            _Logger.LogError("DreamHost api key is missing");
+            return false;
+        }
+        
+        if (config.Zones.Count == 0)
+        {
+            _Logger.LogError("No zones configured");
+            return false;
+        }
+        
+        foreach (var zoneConfig in config.Zones)
+        {
+            if (string.IsNullOrWhiteSpace(zoneConfig.Name))
             {
-                var response = await HttpClient.GetStringAsync(new Uri(host, UriKind.Absolute)).ConfigureAwait(false);
-                if (!IPAddress.TryParse(response, out _))
+                _Logger.LogError("Zone name is missing");
+                return false;
+            }
+
+            foreach (var record in zoneConfig.DnsRecords)
+            {
+                if (string.IsNullOrWhiteSpace(record.Name))
                 {
-                    continue;
+                    _Logger.LogError("Record in zone {ZoneName} has no name", zoneConfig.Name);
+                    return false;
                 }
                 
-                return response.Trim();
-            }
-            catch
-            {
-                continue;
+                if (record.Type == DnsRecordType.None)
+                {
+                    _Logger.LogError("Record {RecordName} in zone {ZoneName} has no type", record.Name, zoneConfig.Name);
+                    return false;
+                }
+
+                if (record.UpdateMode == RecordUpdateMode.None)
+                {
+                    _Logger.LogError("Record {RecordName} in zone {ZoneName} has no update mode", record.Name, zoneConfig.Name);
+                    return false;
+                }
+                
+                if (string.IsNullOrWhiteSpace(record.Value) && record.UpdateMode != RecordUpdateMode.PublicIp)
+                {
+                    _Logger.LogError("Record {RecordName} in zone {ZoneName} has no value", record.Name, zoneConfig.Name);
+                    return false;
+                }
             }
         }
 
-        return null;
+        return true;
     }
 
     private async Task DoUpdate(DreamHostConfig config)
@@ -60,7 +105,7 @@ public class Worker : BackgroundService
         string? publicIp = null;
         if (config.Zones.Any(z => z.DnsRecords.Any(d => d.UpdateMode == RecordUpdateMode.PublicIp)))
         {
-            publicIp = await GetPublicIpAsync().ConfigureAwait(false);
+            publicIp = await _PublicIpAddressService.GetPublicIpV4AddressAsync().ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(publicIp))
             {
                 _Logger.LogError("Failed to retrieve public ip address. Update aborted.");
@@ -68,21 +113,10 @@ public class Worker : BackgroundService
             }
         }
         
-        List<DreamHostDnsRecord> existingDnsRecords;
-        try
+        var existingDnsRecords = await _DreamHostApiClient.GetDnsListAsync(config.ApiKey).ConfigureAwait(false);
+        if (existingDnsRecords is null)
         {
-            var dnsList = await GetDnsListAsync(config.ApiKey).ConfigureAwait(false);
-            if (dnsList == null)
-            {
-                _Logger.LogError("Failed to retrieve dns listing. Are you sure your API key is valid?");
-                return;
-            }
-
-            existingDnsRecords = dnsList;
-        }
-        catch(Exception ex)
-        {
-            _Logger.LogError(ex, "Failed to retrieve dns listing");
+            _Logger.LogError("Failed to retrieve dns listing. Update aborted.");
             return;
         }
 
@@ -98,6 +132,10 @@ public class Worker : BackgroundService
                 }
 
                 result = await ProcessAddAsync(config.ApiKey, zoneConfig, configuredRecord, existingDnsRecords, publicIp).ConfigureAwait(false);
+                if (result == DnsActionResult.Error)
+                {
+                    _Logger.LogError("Failed to add dns record {RecordName}", configuredRecord.Name);
+                }
             }
         }
     }
@@ -142,7 +180,7 @@ public class Worker : BackgroundService
                 }
         }
 
-        if (!await AddDnsRecordAsync(apiKey, zoneConfig.Qualify(configuredRecord.Name), configuredRecord.Type.ToString(), valueToAdd).ConfigureAwait(false))
+        if (!await _DreamHostApiClient.AddDnsRecordAsync(apiKey, zoneConfig.Qualify(configuredRecord.Name), configuredRecord.Type.ToString(), valueToAdd).ConfigureAwait(false))
         {
             return DnsActionResult.Error;
         }
@@ -153,7 +191,7 @@ public class Worker : BackgroundService
     private async Task<DnsActionResult> ProcessRemovalAsync(string apiKey, DnsZone zoneConfig, DnsRecord configuredRecord, List<DreamHostDnsRecord> existingRecords, string? publicIp)
     {
         var dreamHostRecord = Match(zoneConfig, configuredRecord, existingRecords);
-        if (dreamHostRecord == default)
+        if (dreamHostRecord is null)
         {
             // Nothing to do.
             return DnsActionResult.Skipped;
@@ -174,7 +212,7 @@ public class Worker : BackgroundService
                         return DnsActionResult.Skipped;
                     }
                     
-                    if (await RemoveDnsRecordAsync(apiKey, dreamHostRecord))
+                    if (await _DreamHostApiClient.RemoveDnsRecordAsync(apiKey, dreamHostRecord))
                     {
                         existingRecords.Remove(dreamHostRecord);
                         return DnsActionResult.Success;
@@ -192,64 +230,10 @@ public class Worker : BackgroundService
         }
     }
     
-    private async Task<List<DreamHostDnsRecord>?> GetDnsListAsync(string apiKey)
-    {
-        var response = await HttpClient.GetStringAsync($"/?key={apiKey}&format=json&cmd=dns-list_records").ConfigureAwait(false);
-        var asDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(response);
-        if (asDict?.TryGetValue("result", out var successObj) != true || successObj.GetString() is not "success")
-        {
-            return null;
-        }
-
-        if (!asDict.TryGetValue("data", out var data))
-        {
-            return null;
-        }
-
-        return data.Deserialize<List<DreamHostDnsRecord>>();
-    }
-    
-    private async Task<bool> AddDnsRecordAsync(string apiKey, string record, string type, string value)
-    {
-        string recordArgs = $"&record={record}&type={type}&value={value}";
-        var response = await HttpClient.GetStringAsync($"/?key={apiKey}&format=json&cmd=dns-add_record{recordArgs}").ConfigureAwait(false);
-        var asDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(response);
-        if (asDict?.TryGetValue("result", out var successObj) != true || successObj.GetString() is not "success")
-        {
-            return false;
-        }
-        
-        return true;
-    }
-
-    private async Task<bool> RemoveDnsRecordAsync(string apiKey, DreamHostDnsRecord record)
-    {
-        string recordArgs = $"&record={record.record}&type={record.type}&value={record.value}";
-        var response = await HttpClient.GetStringAsync($"/?key={apiKey}&format=json&cmd=dns-remove_record{recordArgs}").ConfigureAwait(false);
-        var asDict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(response);
-        if (asDict?.TryGetValue("result", out var successObj) != true || successObj.GetString() is not "success")
-        {
-            return false;
-        }
-        
-        return true;
-    }
-
     private enum DnsActionResult
     {
         Success,
         Skipped,
         Error
-    }
-
-    private class DreamHostDnsRecord
-    {
-        public string comment { get; set; }
-        public string account_id { get; set; }
-        public string value { get; set; }
-        public string zone { get; set; }
-        public string record { get; set; }
-        public string type { get; set; }
-        public string editable { get; set; }
     }
 }
