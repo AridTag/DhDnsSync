@@ -17,18 +17,21 @@ public class Worker : BackgroundService
     private readonly IOptions<DreamHostConfig> _Config;
     private readonly IPublicIpAddressService _PublicIpAddressService;
     private readonly IDreamHostApiClient _DreamHostApiClient;
+    private readonly IDnsActionResolver _DnsActionResolver;
 
     public Worker(
         ILogger<Worker> logger,
         IOptions<DreamHostConfig> config,
         IPublicIpAddressService publicIpAddressService,
-        IDreamHostApiClient dreamHostApiClient
+        IDreamHostApiClient dreamHostApiClient,
+        IDnsActionResolver dnsActionResolver
     )
     {
         _Logger = logger;
         _Config = config;
         _PublicIpAddressService = publicIpAddressService;
         _DreamHostApiClient = dreamHostApiClient;
+        _DnsActionResolver = dnsActionResolver;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -142,7 +145,7 @@ public class Worker : BackgroundService
 
     private static DreamHostDnsRecord? Match(DnsZone zoneConfig, DnsRecord configuredRecord, IReadOnlyList<DreamHostDnsRecord> dreamHostDnsRecords)
     {
-        return dreamHostDnsRecords.FirstOrDefault(d => d.record == zoneConfig.Qualify(configuredRecord.Name) && d.type == configuredRecord.Type.ToString());
+        return dreamHostDnsRecords.FirstOrDefault(d => d.Name == zoneConfig.Qualify(configuredRecord.Name) && d.Type == configuredRecord.Type);
     }
 
     private async Task<DnsActionResult> ProcessAddAsync(string apiKey, DnsZone zoneConfig, DnsRecord configuredRecord, IReadOnlyList<DreamHostDnsRecord> existingRecords, string? publicIp)
@@ -207,7 +210,7 @@ public class Worker : BackgroundService
 
             case RecordUpdateMode.PublicIp:
                 {
-                    if (dreamHostRecord.value == publicIp)
+                    if (dreamHostRecord.Value == publicIp)
                     {
                         return DnsActionResult.Skipped;
                     }
@@ -218,7 +221,7 @@ public class Worker : BackgroundService
                         return DnsActionResult.Success;
                     }
                     
-                    _Logger.LogError("Failed to remove dns record {RecordName}", dreamHostRecord.record);
+                    _Logger.LogError("Failed to remove dns record {RecordName}", dreamHostRecord.Name);
                     return DnsActionResult.Error;
                 }
 

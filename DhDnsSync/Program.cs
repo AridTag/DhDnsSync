@@ -15,6 +15,7 @@ var host = Host.CreateDefaultBuilder(args)
         
         services.AddSingleton<IPublicIpAddressService, PublicIpAddressService>();
         services.AddSingleton<IDreamHostApiClient, DreamHostApiClient>();
+        services.AddSingleton<IDnsActionResolver, DnsActionResolver>();
         
         services.AddHostedService<Worker>();
     })
