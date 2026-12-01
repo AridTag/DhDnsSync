@@ -14,10 +14,10 @@ var host = Host.CreateDefaultBuilder(args)
         services.AddHttpClient();
         
         services.AddSingleton<IPublicIpAddressService, PublicIpAddressService>();
-        services.AddSingleton<IDreamHostApiClient, DreamHostApiClient>();
+        services.AddHttpClient<IDreamHostApiClient, DreamHostApiClient>(client => client.BaseAddress = DreamHostApiClient.DefaultBaseAddress);
         
         services.AddHostedService<Worker>();
     })
     .Build();
 
-await host.RunAsync();
+await host.RunAsync();

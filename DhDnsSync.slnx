@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="DhDnsSync.Tests/DhDnsSync.Tests.csproj" />
+  <Project Path="DhDnsSync/DhDnsSync.csproj" />
+</Solution>
