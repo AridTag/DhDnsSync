@@ -8,7 +8,7 @@
   
   "DreamHostConfig": {
     "UpdateIntervalMinutes": 60,
-    "ApiKey": "<insert key here>",
+    "ApiKey": "<DreamHost v1 API key with dns:read and dns:write>",
     "Zones": [
       {
         "Name": "example1.com",
